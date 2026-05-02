@@ -277,7 +277,7 @@ class RayPPOTrainer:
         self.tokenizer = tokenizer
         self.processor = processor
         self.config = config
-
+        breakpoint()
         self.hybrid_engine = config.actor_rollout_ref.hybrid_engine
         assert self.hybrid_engine, "Currently, only support hybrid engine"
 
@@ -685,13 +685,71 @@ class RayPPOTrainer:
 
         return self._val_metrics_update(data_sources, sample_uids, reward_extra_infos_dict, sample_turns)
 
+
     def init_workers(self):
         """Initialize distributed training workers using Ray backend.
 
         Creates:
         1. Ray resource pools from configuration
         2. Worker groups for each role (actor, critic, etc.)
+
+        整体架构：
+
+┌─────────────────────────────────────────────────────────────┐
+│                    RayTrainer (主控制器)                     │
+├─────────────────────────────────────────────────────────────┤
+│  ResourcePoolManager ──▶ 分配 GPU 资源池                     │
+├─────────────────────────────────────────────────────────────┤
+│  Worker Groups:                                             │
+│  ├─ ActorRollout WG  ──▶ 生成轨迹 (actor + 可选 ref policy)  │
+│  ├─ Critic WG        ──▶ 估算价值函数                        │
+│  ├─ RefPolicy WG     ──▶ 计算 KL 散度 (可选)                 │
+│  ├─ RewardModel WG   ──▶ 计算 reward (可选)                 │
+│  └─ TeacherModel WG  ──▶ 蒸馏教师模型 (可选)                  │
+└─────────────────────────────────────────────────────────────┘
+分步解析：
+
+1. 创建资源池
+
+
+self.resource_pool_manager.create_resource_pool()
+# 根据 config 分配 GPU 给不同角色
+2. 创建 ActorRollout Worker
+
+
+actor_role = Role.ActorRolloutRef  # 或 Role.ActorRollout
+# hybrid_engine 模式下，actor 和 rollout 共用一个 worker
+3. 创建 Critic Worker（如果启用）
+
+
+if self.use_critic:
+    # 新版用 TrainingWorkerConfig，旧版直接 init_model
+4. 创建 Reference Policy Worker（如果启用）
+
+
+if self.use_reference_policy:
+    # 用于计算 KL 散度，防止 actor 偏离太远
+5. 初始化所有 WorkerGroup
+
+
+for resource_pool, class_dict in self.resource_pool_to_cls.items():
+    wg_dict = self.ray_worker_group_cls(...)
+    # 在 Ray actor 上启动所有 worker
+6. 创建辅助管理器
+
+RewardLoopManager - 管理 reward 计算（可能是独立 RM 或内置规则）
+AgentLoopManager - 管理异步 rollout（生成 + reward 流式处理）
+TeacherModelManager - 知识蒸馏的 teacher 模型
+CheckpointEngineManager - 保存/加载模型检查点
+关键设计点：
+
+特性	说明
+ref_in_actor	ref policy 和 actor 共用同一 worker，节省显存
+enable_agent_reward_loop	流式 reward 计算，边 rollout 边计算
+sleep_replicas	加载 checkpoint 前让所有 worker 休眠
+简单理解： 这个方法把配置变成实际运行的分布式 actor，协调它们在各自资源池上工作。
         """
+        breakpoint()
         self.resource_pool_manager.create_resource_pool()
 
         self.resource_pool_to_cls = {pool: {} for pool in self.resource_pool_manager.resource_pool_dict.values()}
@@ -1285,6 +1343,7 @@ class RayPPOTrainer:
         to construct the PPO dataflow.
         The light-weight advantage computation is done on the driver process.
         """
+        breakpoint()
         from omegaconf import OmegaConf
 
         from verl.utils.tracking import Tracking
@@ -1583,7 +1642,7 @@ class RayPPOTrainer:
                                 self._save_checkpoint()
 
                         # update weights from trainer to rollout
-                        with marked_timer("update_weights", timing_raw, color="red"):
+                        with marked_timer("update_weights", timing_raw, color="red"): # 更新权重
                             self.checkpoint_manager.update_weights(self.global_steps)
 
                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])

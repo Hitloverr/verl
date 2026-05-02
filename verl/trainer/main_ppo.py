@@ -31,9 +31,10 @@ from verl.trainer.ppo.utils import need_critic, need_reference_policy
 from verl.utils.config import validate_config
 from verl.utils.device import auto_set_device, is_cuda_available
 from verl.utils.import_utils import load_extern_object
+# from recipe.onerec.onerec_ray_trainer import RayPPOTrainer
 
 
-@hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
+@hydra.main(config_path="../../verl/trainer/config", config_name="ppo_trainer", version_base=None)
 def main(config):
     """Main entry point for PPO training with Hydra configuration management.
 
@@ -78,6 +79,7 @@ def run_ppo(config, task_runner_class=None) -> None:
         ray.init(**OmegaConf.to_container(ray_init_kwargs))
 
     if task_runner_class is None:
+        # 分配一个cpu去跑taskRunner
         task_runner_class = ray.remote(num_cpus=1)(TaskRunner)  # please make sure main_task is not scheduled on head
 
     # Create a remote instance of the TaskRunner class, and
@@ -94,6 +96,8 @@ def run_ppo(config, task_runner_class=None) -> None:
         nsight_options = OmegaConf.to_container(
             config.global_profiler.global_tool_config.nsys.controller_nsight_options
         )
+        # Ray 的 nsight runtime_env 会让 worker 进程在 nsys 下启动，自动采集 CUDA kernel、CPU 调度、NCCL 通信等性能数据。
+
         runner = task_runner_class.options(runtime_env={"nsight": nsight_options}).remote()
     else:
         runner = task_runner_class.remote()
@@ -101,6 +105,9 @@ def run_ppo(config, task_runner_class=None) -> None:
 
     # [Optional] get the path of the timeline trace file from the configuration, default to None
     # This file is used for performance analysis
+    """
+    Ray 层面的性能分析工具，和上面 Nsight 的区别是——Nsight 分析 GPU/CPU 底层性能，Ray timeline 分析分布式任务调度层面的瓶颈（如 worker 空闲、任务排队等）。
+    """
     timeline_json_file = config.ray_kwargs.get("timeline_json_file", None)
     if timeline_json_file:
         ray.timeline(filename=timeline_json_file)
@@ -133,9 +140,10 @@ class TaskRunner:
             from verl.workers.engine_workers import ActorRolloutRefWorker
 
             actor_rollout_cls = ActorRolloutRefWorker
-            ray_worker_group_cls = RayWorkerGroup
+            ray_worker_group_cls = RayWorkerGroup # WorkerGroup相关于worker们的代理
 
             lora_rank = config.actor_rollout_ref.model.get("lora", {}).get("rank", 0)
+            # 低秩分解，d * r + r * d, 减小参数
             if lora_rank <= 0:
                 lora_rank = config.actor_rollout_ref.model.get("lora_rank", 0)
             ref_in_actor = lora_rank > 0 or config.actor_rollout_ref.model.get("lora_adapter_path") is not None
@@ -145,6 +153,7 @@ class TaskRunner:
                 role = Role.ActorRolloutRef
             else:
                 role = Role.ActorRollout
+            # role <-> worker
             self.role_worker_mapping[role] = ray.remote(actor_rollout_cls)
             self.mapping[role] = "global_pool"
             return actor_rollout_cls, ray_worker_group_cls
@@ -220,7 +229,6 @@ class TaskRunner:
 
     def init_resource_pool_mgr(self, config):
         """Initialize resource pool manager."""
-
         global_pool_id = "global_pool"
         resource_pool_spec = {
             global_pool_id: [config.trainer.n_gpus_per_node] * config.trainer.nnodes,
@@ -262,6 +270,7 @@ class TaskRunner:
         if config.reward.reward_model.enable:
             # we do not use reward model workers, so we only register reward model in resource pool
             # without continue to register reward model worker in role mapping
+            # 单独开一个奖励池
             if config.reward.reward_model.enable_resource_pool:
                 self.mapping[Role.RewardModel] = "reward_pool"
             else:
@@ -309,7 +318,7 @@ class TaskRunner:
 
         print(f"TaskRunner hostname: {socket.gethostname()}, PID: {os.getpid()}")
         pprint(OmegaConf.to_container(config, resolve=True))
-        OmegaConf.resolve(config)
+        OmegaConf.resolve(config) # 原地解析配置，config
 
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
         self.add_critic_worker(config)
@@ -344,7 +353,7 @@ class TaskRunner:
 
         resource_pool_manager = self.init_resource_pool_mgr(config)
 
-        from verl.utils.dataset.rl_dataset import collate_fn
+        from verl.utils.dataset.rl_dataset import collate_fn # 组批的函数
 
         # Create training and validation datasets.
         train_dataset = create_rl_dataset(
@@ -353,7 +362,7 @@ class TaskRunner:
             tokenizer,
             processor,
             is_train=True,
-            max_samples=config.data.get("train_max_samples", -1),
+            max_samples=config.data.get("train_max_samples", -1), #b 用多少条数据进行训练，相当于数据池的总数据大小
         )
         val_dataset = create_rl_dataset(
             config.data.val_files,
@@ -363,7 +372,7 @@ class TaskRunner:
             is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
-        train_sampler = create_rl_sampler(config.data, train_dataset)
+        train_sampler = create_rl_sampler(config.data, train_dataset) # sampler决定怎么从dataset捞数据
 
         # Initialize the PPO trainer.
         trainer = RayPPOTrainer(

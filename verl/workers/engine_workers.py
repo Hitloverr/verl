@@ -591,6 +591,8 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             # 3.1 build rollout device mesh (sglang need only)
             infer_tp = rollout_config.tensor_model_parallel_size * rollout_config.data_parallel_size
             infer_pp = rollout_config.pipeline_model_parallel_size
+            breakpoint()
+            
             infer_world_size = infer_tp * infer_pp
             dp = self.world_size // infer_world_size
             assert self.world_size % infer_world_size == 0, (

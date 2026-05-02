@@ -83,7 +83,7 @@ def validate_config(
         use_reference_policy (bool): is ref policy needed
         use_critic (bool): is critic needed
     """
-    # number of GPUs total
+    # number of GPUs total 所有gpu
     n_gpus = config.trainer.n_gpus_per_node * config.trainer.nnodes
 
     if not config.actor_rollout_ref.actor.use_dynamic_bsz:
@@ -91,22 +91,24 @@ def validate_config(
             model_parallel_size = (
                 config.actor_rollout_ref.actor.megatron.tensor_model_parallel_size
                 * config.actor_rollout_ref.actor.megatron.pipeline_model_parallel_size
-            )
+            ) # tp * pp = mp
             assert (
                 n_gpus % (model_parallel_size * config.actor_rollout_ref.actor.megatron.context_parallel_size) == 0
             ), (
                 f"n_gpus ({n_gpus}) must be divisible by model_parallel_size ({model_parallel_size}) times "
                 f"context_parallel_size ({config.actor_rollout_ref.actor.megatron.context_parallel_size})"
             )
+            # tp pp cp dp 相乘起来，要等于总gpu数目
             megatron_dp = n_gpus // (
                 model_parallel_size * config.actor_rollout_ref.actor.megatron.context_parallel_size
             )
+            # 数据并行的每个组都至少需要一个micro_batch
             minimal_bsz = megatron_dp * config.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu
         else:
             minimal_bsz = n_gpus
 
         # 1. Check total batch size for data correctness
-        real_train_batch_size = config.data.train_batch_size * config.actor_rollout_ref.rollout.n
+        real_train_batch_size = config.data.train_batch_size * config.actor_rollout_ref.rollout.n # GRPO，是真正的train_bs
         assert real_train_batch_size % minimal_bsz == 0, (
             f"real_train_batch_size ({real_train_batch_size}) must be divisible by minimal possible batch size "
             f"({minimal_bsz})"

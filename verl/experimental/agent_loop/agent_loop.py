@@ -1087,7 +1087,7 @@ class AgentLoopManager:
             else self.rollout_config.n_gpus_per_node * self.rollout_config.nnodes
         )
         num_replicas = world_size // rollout_world_size
-
+        breakpoint()
         self.rollout_replicas = [
             self.rollout_replica_class(
                 replica_rank=replica_rank,

@@ -38,13 +38,13 @@ if __name__ == "__main__":
     parser.add_argument("--hdfs_dir", default=None)
     parser.add_argument("--local_dataset_path", default=None, help="The local path to the raw dataset, if it exists.")
     parser.add_argument(
-        "--local_save_dir", default="~/data/gsm8k", help="The save directory for the preprocessed dataset."
+        "--local_save_dir", default="/home/data/gsm8k/processed", help="The save directory for the preprocessed dataset."
     )
 
     args = parser.parse_args()
     local_dataset_path = args.local_dataset_path
 
-    data_source = "openai/gsm8k"
+    data_source = "/home/data/gsm8k"
 
     if local_dataset_path is not None:
         dataset = datasets.load_dataset(local_dataset_path, "main")

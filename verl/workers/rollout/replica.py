@@ -325,6 +325,10 @@ def _load_vllm():
 
     return vLLMReplica
 
+def _load_onerec_two_stage():
+    from recipe.onerec.onerec_vllm_async_server import vLLMReplica
+    return vLLMReplica
+
 
 def _load_vllm_omni():
     try:
@@ -390,6 +394,7 @@ RolloutReplicaRegistry.register("vllm", _load_vllm)
 RolloutReplicaRegistry.register("sglang", _load_sglang)
 RolloutReplicaRegistry.register("trtllm", _load_trtllm)
 RolloutReplicaRegistry.register("vllm_omni", _load_vllm_omni)
+RolloutReplicaRegistry.register("two-stage", _load_onerec_two_stage)
 
 
 # Original function for backward compatibility

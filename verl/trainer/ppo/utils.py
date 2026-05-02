@@ -75,7 +75,7 @@ class Role(Enum):
 def need_reference_policy(
     config: DictConfig,
 ) -> bool:
-    """Given the config, do we need ref policy."""
+    """Given the config, do we need ref policy. kl要么用在奖励中，要么用在loss里面"""
     return config.algorithm.get("use_kl_in_reward", False) or config.actor_rollout_ref.actor.use_kl_loss
 
 

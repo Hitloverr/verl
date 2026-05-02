@@ -211,7 +211,7 @@ global_profiler:
   tool: null
 
   # profile steps
-  steps: null
+  steps: [null]
 
   # Whether to combine continuous steps into one database.
   ## If True, worker.profiler.discrete must be False, [1,2] in one, [5] in another.

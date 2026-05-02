@@ -51,6 +51,8 @@ class FSDPUlyssesShardingManager(BaseShardingManager):
 
     def preprocess_data(self, data: DataProto) -> DataProto:
         """
+        在进入ulysses计算前，用all gather让sp组内拿到相同数据
+
         AllGather data from sp region
         This is because the data is first sharded along the FSDP dimension as we utilize the DP_COMPUTE
         In Ulysses, we need to make sure the same data is used across a SP group
@@ -63,6 +65,7 @@ class FSDPUlyssesShardingManager(BaseShardingManager):
 
     def postprocess_data(self, data: DataProto) -> DataProto:
         """
+        按sp rank切分数据，恢复fsdp切片
         Split the data to follow FSDP partition
         """
         if self.device_mesh is not None:

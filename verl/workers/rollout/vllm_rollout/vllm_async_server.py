@@ -445,6 +445,7 @@ class vLLMHttpServer:
         video_data: Optional[list[Any]] = None,
         priority: int = 0,
     ) -> TokenOutput:
+        breakpoint()
         """Generate sequence with token-in-token-out."""
         prompt_ids = normalize_token_ids(prompt_ids)
 
