@@ -76,6 +76,94 @@ else:
 logger = logging.getLogger(__file__)
 logger.setLevel(logging.INFO)
 
+"""
+vLLMHttpServer
+角色: vLLM 推理服务器的实际执行者，运行在每个节点上
+
+核心功能:
+
+方法	作用
+launch_server()	启动 vLLM HTTP 服务器（解析 CLI 参数、构建引擎）
+generate()	执行推理生成（Token-in-Token-out 模式）
+wake_up() / sleep()	显存管理（加载/释放权重和 KV Cache）
+update_weights_from_ipc()	接收新权重（通过 CUDA IPC）
+abort_all_requests()	中断所有正在处理的请求
+关键属性:
+
+
+self.engine          # AsyncLLM 推理引擎实例
+self._server_address # HTTP 服务地址
+self._server_port    # HTTP 服务端口
+self.global_steps    # 当前权重版本
+vLLMReplica
+角色: 推理副本的管理器，协调多节点服务器
+
+继承关系: vLLMReplica → RolloutReplica → 抽象基类
+
+核心功能:
+
+方法	作用
+launch_servers()	在每个节点创建 vLLMHttpServer Actor
+sleep() / wake_up()	协调所有节点服务器进入/退出休眠
+abort_all_requests()	向所有节点广播中断请求
+关键属性:
+
+
+self.servers         # 每个 node 的 vLLMHttpServer Actor 列表
+self._server_handle  # 主节点的 server Actor（用于 Token-in-Token-out）
+self._server_address # HTTP 地址（如 "10.0.0.1:8000"）
+关系图解
+
+┌─────────────────────────────────────────────────────────────┐
+│                      vLLMReplica                            │
+│  (副本管理器，协调多个节点)                                    │
+│  servers: [server_0, server_1, ...]                         │
+│  _server_address: "10.0.0.1:8000"                           │
+└──────────────────────┬──────────────────────────────────────┘
+                       │ 管理
+         ┌─────────────┼─────────────┐
+         │             │             │
+         ▼             ▼             ▼
+┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+│vLLMHttpServer│ │vLLMHttpServer│ │vLLMHttpServer│
+│  (Node 0)   │ │  (Node 1)   │ │  (Node 2)   │
+│  Master     │ │  Worker     │ │  Worker     │
+├─────────────┤ ├─────────────┤ ├─────────────┤
+│ engine      │ │ engine      │ │ engine      │
+│ HTTP:8000   │ │ (无 HTTP)   │ │ (无 HTTP)   │
+└─────────────┘ └─────────────┘ └─────────────┘
+       │               │               │
+       └───────────────┼───────────────┘
+                       │ TP 通信
+典型使用流程
+
+# 1. AgentLoopManager 创建 Replica
+replica = vLLMReplica(replica_rank=0, config=..., model_config=...)
+
+# 2. 初始化并启动服务器
+await replica.init_standalone()       # 创建 RayWorkerGroup
+await replica.launch_servers()        # 启动 vLLMHttpServer
+
+# 3. 获取服务地址供外部调用
+server_address = replica._server_address  # "10.0.0.1:8000"
+server_handle = replica._server_handle    # Ray Actor 引用
+
+# 4. 推理调用（通过 server_handle）
+output = await server_handle.generate.remote(
+    prompt_ids=[1,2,3,...],
+    sampling_params={...},
+    request_id="abc123",
+)
+
+# 5. 显存管理（训练-推理切换）
+await replica.sleep()    # 释放显存
+await replica.wake_up()  # 恢复显存
+设计要点
+主从架构: Node 0 运行 HTTP 服务，其他节点是 headless worker
+Actor 分布: 每个 vLLMHttpServer 是独立的 Ray Actor，绑定到特定节点
+Token-in-Token-out: 通过 server_handle.generate.remote() 直接调用，绕过 HTTP
+显存复用: sleep() 释放显存给训练，wake_up() 恢复推理
+"""
 
 class vLLMHttpServer:
     """vLLM http server in single node, this is equivalent to launch server with command line:

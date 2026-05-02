@@ -62,14 +62,45 @@ logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 DEFAULT_ROUTING_CACHE_SIZE = 10000
 
 
+"""
+                    acquire_server("conv_123")
+                            │
+                    ┌───────┴───────┐
+                    │ 缓存中有记录? │
+                    └───────┬───────┘
+                      Yes   │   No
+                    ┌───────┴───────┐
+                    │               │
+              返回缓存的服务器     选最少负载服务器
+              (会话粘滞)           (负载均衡)
+                    │               │
+                    └───────┬───────┘
+                            │
+                    inflight_requests[server] += 1
+                            │
+                        返回 server_id
+
+为什么需要 Sticky Session
+多轮对话场景（如 Agent 交互）中，KV Cache 通常保存在推理服务器本地内存。如果第 2 轮请求路由到不同服务器，KV Cache 不存在，需要重新计算 prefix，浪费资源且延迟增加。
+
+简而言之：新请求按负载分发，后续请求粘滞原地。
+
+"""
 @ray.remote
 class GlobalRequestLoadBalancer:
+
     """Global sticky-session + in-flight load balancer shared by all AgentLoopWorkers."""
 
     def __init__(self, server_actor_ids: list[str], max_cache_size: int = DEFAULT_ROUTING_CACHE_SIZE):
         if not server_actor_ids:
             raise ValueError("server_actor_ids must be non-empty")
+        """
+        self._inflight_requests: dict[str, int]  # 每个服务器当前正在处理的请求数
+        # 例如: {"addr1": 5, "addr2": 3, "addr3": 0}
 
+        self._request_id_to_server: LRUCache    # request_id → server_id 的映射缓存
+        # 例如: {"conv_123": "addr1", "conv_456": "addr2"}
+        """
         self._inflight_requests: dict[str, int] = {sid: 0 for sid in server_actor_ids}
         self._request_id_to_server: LRUCache = LRUCache(maxsize=max_cache_size)
 
@@ -628,6 +659,8 @@ class AgentLoopWorker:
             )
 
             agent_loop_config = _agent_loop_registry[agent_name]
+
+            # 这里创建agent_loop,进行agent_loop.run
             agent_loop = hydra.utils.instantiate(
                 config=agent_loop_config,
                 trainer_config=DictConfigWrap(config=self.config),
@@ -1038,7 +1071,8 @@ class AgentLoopManager:
     ):
         self.config = config
         self.rollout_config, self.model_config = _get_rollout_and_model_config(config)
-        self.worker_group = worker_group
+
+        self.worker_group = worker_group #
         self.rollout_resource_pool = rollout_resource_pool
         self.reward_loop_worker_handles = reward_loop_worker_handles
 
@@ -1070,22 +1104,26 @@ class AgentLoopManager:
     ):
         """Create agent loop manager."""
         instance = cls(config, worker_group, rollout_resource_pool, teacher_model_manager, reward_loop_worker_handles)
-        await instance._initialize_llm_servers()
-        await instance._init_global_load_balancer()
-        await instance._init_agent_loop_workers()
+        await instance._initialize_llm_servers() # 创建llm 服务集群，真正推理的地方
+        await instance._init_global_load_balancer() # 负载均衡器
+        await instance._init_agent_loop_workers() # 创建AgentLoopWorkers
         return instance
 
     async def _initialize_llm_servers(self):
+        # 单个rollout副本需要的gpu数量，这里的dp是同一个服务器内的并行副本，用来提高吞吐量
         rollout_world_size = (
             self.rollout_config.tensor_model_parallel_size
             * self.rollout_config.data_parallel_size
             * self.rollout_config.pipeline_model_parallel_size
         )
+        # 总可用gpu数量
         world_size = (
             self.worker_group.world_size
             if self.worker_group
             else self.rollout_config.n_gpus_per_node * self.rollout_config.nnodes
         )
+        # 可创建的副本数，每个副本是不同的进程，不同的server address，每个 replica 是独立的 RayWorkerGroup
+
         num_replicas = world_size // rollout_world_size
         breakpoint()
         self.rollout_replicas = [
@@ -1111,7 +1149,9 @@ class AgentLoopManager:
         else:
             await asyncio.gather(*[server.init_standalone() for server in self.rollout_replicas])
 
+        # ray actor引用，用于token-in token out直接调用；用于进程内直接调用推理引擎，绕过 HTTP 开销（Token-in-token-out 模式）
         self.server_handles = [server._server_handle for server in self.rollout_replicas]
+        # http地址，用于openai api兼容的请求；用于外部系统访问（Prometheus、HTTP 客户端）。
         self.server_addresses = [server._server_address for server in self.rollout_replicas]
 
         print(f"AgentLoopManager: {self.server_addresses}")
@@ -1124,7 +1164,8 @@ class AgentLoopManager:
 
     async def _init_agent_loop_workers(self):
         self.agent_loop_workers = []
-        num_workers = self.rollout_config.agent.num_workers
+        # agentloopworker loadbalancer server
+        num_workers = self.rollout_config.agent.num_workers 
         load_balancer_handle = self.global_load_balancer
         servers = list(zip(self.server_addresses, self.server_handles, strict=True))
 
@@ -1137,6 +1178,7 @@ class AgentLoopManager:
             teacher_servers = None
             teacher_load_balancer_handle = None
 
+        # 这行代码用于获取 Ray 集群中所有存活且有 CPU 资源的节点 ID 列表。
         node_ids = [node["NodeID"] for node in ray.nodes() if node["Alive"] and node["Resources"].get("CPU", 0) > 0]
         for i in range(num_workers):
             # Round-robin scheduling over the all nodes
